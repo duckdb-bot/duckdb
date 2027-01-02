@@ -1,0 +1,148 @@
+# name: test/sql/json/table/read_geojson_member_case.test
+# description: The members of a GeoJSON Feature are found the way case_insensitive_keys matches every other key
+# group: [table]
+
+require json
+
+statement ok
+COPY (
+	SELECT '{"type":"Feature","ID":7,"Geometry":{"type":"Point","coordinates":[1,2]},"Properties":{"name":"x"}}'
+) TO '{TEMP_DIR}/upper_members.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+# GeoJSON spells its members in lower case, so with exact keys these objects are no Features but records
+query IIII
+SELECT type, "ID", ST_AsText("Geometry"), "Properties"
+FROM '{TEMP_DIR}/upper_members.geojsonl';
+----
+Feature	7	POINT (1 2)	{'name': x}
+
+# With keys that ignore case they are Features, and every member is found
+query TIT
+SELECT ST_AsText(geometry), id, name
+FROM read_json('{TEMP_DIR}/upper_members.geojsonl', case_insensitive_keys = true);
+----
+POINT (1 2)	7	x
+
+# The same with given columns
+query ITT
+SELECT id, ST_AsText(geometry), name
+FROM read_json('{TEMP_DIR}/upper_members.geojsonl',
+               columns = {id: 'INTEGER', geometry: 'GEOMETRY', name: 'VARCHAR'}, case_insensitive_keys = true);
+----
+7	POINT (1 2)	x
+
+statement ok
+CREATE TABLE places (id INTEGER, geometry GEOMETRY, name VARCHAR);
+
+statement ok
+COPY places FROM '{TEMP_DIR}/upper_members.geojsonl' (case_insensitive_keys true);
+
+query ITT
+SELECT id, ST_AsText(geometry), name FROM places;
+----
+7	POINT (1 2)	x
+
+# With exact keys the given columns are looked up in the record, where only the keys of the object are found
+query ITT
+SELECT "ID", ST_AsText("Geometry"), name
+FROM read_json('{TEMP_DIR}/upper_members.geojsonl',
+               columns = {"ID": 'INTEGER', "Geometry": 'GEOMETRY', name: 'VARCHAR'});
+----
+7	POINT (1 2)	NULL
+
+# A given column is a member of the Feature by the same rule, so with exact keys these columns are properties
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":7,"bbox":[0,0,1,1],"geometry":null,"properties":{"ID":17,"BBOX":[9,9,9,9]}}'
+) TO '{TEMP_DIR}/upper_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT "ID", "BBOX"
+FROM read_json('{TEMP_DIR}/upper_properties.geojsonl', columns = {"ID": 'INTEGER', "BBOX": 'INTEGER[]'});
+----
+17	[9, 9, 9, 9]
+
+query IT
+SELECT "ID", "BBOX"
+FROM read_json('{TEMP_DIR}/upper_properties.geojsonl', columns = {"ID": 'INTEGER', "BBOX": 'INTEGER[]'},
+               case_insensitive_keys = true);
+----
+7	[0, 0, 1, 1]
+
+# A bbox in another case makes the object a record like the other members do
+statement ok
+COPY (
+	SELECT '{"type":"Feature","id":7,"BBOX":[0,0,1,1],"geometry":null,"properties":{"name":"x"}}'
+) TO '{TEMP_DIR}/upper_bbox.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query ITT
+SELECT id, "BBOX", properties FROM '{TEMP_DIR}/upper_bbox.geojsonl';
+----
+7	[0, 0, 1, 1]	{'name': x}
+
+query ITT
+SELECT id, bbox, name FROM read_json('{TEMP_DIR}/upper_bbox.geojsonl', case_insensitive_keys = true);
+----
+7	[0, 0, 1, 1]	x
+
+# The type of the Feature follows the same rule
+statement ok
+COPY (
+	SELECT '{"Type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"x"}}'
+) TO '{TEMP_DIR}/upper_type.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM '{TEMP_DIR}/upper_type.geojsonl');
+----
+Type	VARCHAR
+geometry	GEOMETRY
+properties	STRUCT("name" VARCHAR)
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_json('{TEMP_DIR}/upper_type.geojsonl', case_insensitive_keys = true));
+----
+geometry	GEOMETRY
+name	VARCHAR
+
+# A member that differs from "properties" by its case only is another member with exact keys
+statement ok
+COPY (
+	SELECT '{"type":"Feature","geometry":null,"properties":{"name":"x"},"Properties":{"name":"y"}}'
+) TO '{TEMP_DIR}/two_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT properties, "Properties_1"
+FROM '{TEMP_DIR}/two_properties.geojsonl';
+----
+{'name': x}	{'name': y}
+
+# The properties are found by their name among the members of a Feature that comes after the sample
+statement ok
+COPY (
+	SELECT unnest([
+		'{"type":"Feature","geometry":null,"properties":{"name":"x"}}',
+		'{"type":"Feature","collection":{"name":"other"},"geometry":null,"Properties":{"name":"y"}}'
+	])
+) TO '{TEMP_DIR}/late_upper_properties.geojsonl' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT name
+FROM read_json('{TEMP_DIR}/late_upper_properties.geojsonl', format = 'newline_delimited', sample_size = 1,
+               case_insensitive_keys = true)
+ORDER BY name;
+----
+x
+y
+
+# The properties of an ordinary Feature are read as before with either setting
+query TT
+SELECT name, pop
+FROM read_json('data/json/geojson/features.geojson', case_insensitive_keys = true)
+ORDER BY name;
+----
+alpha	100
+beta	200
+delta	NULL
+gamma	300

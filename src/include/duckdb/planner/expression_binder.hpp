@@ -207,6 +207,11 @@ public:
 	optional_idx ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start);
 	//! The enclosing scope that owns all of the expression's columns and groups by the expression, if any
 	optional_idx ResolveOuterGroupOwner(const ParsedExpression &expr);
+	//! Whether a JSON arrow is built only from what means the same in the query that writes it and in the queries
+	//! around it, so that its text is enough to match it with a group of one of them
+	//! The columns are the references that were collected from the arrow
+	bool ArrowReadsAlikeInEveryScope(const ParsedExpression &arrow,
+	                                 const vector<const_reference<ColumnRefExpression>> &columns);
 	//! Bind an expression as a reference to the group of the enclosing scope `owner`
 	BindResult BindGroupInEnclosingScope(const ParsedExpression &expr, idx_t owner, idx_t depth);
 	//! The innermost scope at or beyond `start` whose groups all of the expressions match

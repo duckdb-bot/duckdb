@@ -50,6 +50,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
+#include "duckdb/planner/stored_expression_names.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -1094,6 +1095,11 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				result.plan = std::move(query_obj.plan);
 			}
 			break;
+		}
+		auto &columns = stmt.info->Cast<CreateTableInfo>().columns;
+		if (columns.LogicalColumnCount() != columns.PhysicalColumnCount()) {
+			// the generated columns keep the functions and types that they mean now
+			StoredExpressionNames::AddSchemas(context, BindCreateSchema(*stmt.info), columns);
 		}
 		auto bound_info = BindCreateTableInfo(std::move(stmt.info));
 		auto root = std::move(bound_info->query);

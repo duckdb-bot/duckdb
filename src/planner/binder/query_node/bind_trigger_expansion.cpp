@@ -33,6 +33,7 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_trigger.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/stored_expression_names.hpp"
 
 #include <algorithm>
 #include <unordered_set>
@@ -212,6 +213,7 @@ static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(const TableCa
 		if (column.Generated()) {
 			auto expr = column.GeneratedExpression().Copy();
 			InlineGeneratedColumnRefs(expr, table);
+			StoredExpressionNames::AddCatalog(table.ParentCatalog(), *expr);
 			expr->SetAlias(column.Name());
 			outer->select_list.push_back(std::move(expr));
 		} else {

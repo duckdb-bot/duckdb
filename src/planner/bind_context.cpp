@@ -12,6 +12,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/stored_expression_names.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
@@ -200,6 +201,7 @@ vector<reference<Binding>> BindContext::GetMatchingBindings(const Identifier &co
 unique_ptr<ParsedExpression> BindContext::ExpandGeneratedColumn(TableBinding &table_binding,
                                                                 const Identifier &column_name) {
 	auto result = table_binding.ExpandGeneratedColumn(column_name);
+	StoredExpressionNames::AddCatalog(table_binding.GetStandardEntry()->ParentCatalog(), *result);
 	if (binder.HasVisibleScopedMacros()) {
 		Binder::MarkCatalogOwned(*result);
 	}

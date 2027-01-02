@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
+#include "duckdb/planner/stored_expression_names.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/function/table/table_scan.hpp"
@@ -360,7 +361,13 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 			        col.Name());
 		    });
 
-		auto bound_expression = expr_binder.Bind(expression);
+		if (!StoredExpressionNames::CanStoreEmptyCatalog(catalog)) {
+			// a table that is copied into an older file names its database
+			StoredExpressionNames::AddCatalog(catalog, col);
+		}
+		auto named_column = col.Copy();
+		StoredExpressionNames::AddCatalog(catalog, named_column);
+		auto bound_expression = expr_binder.Bind(named_column.GeneratedExpression());
 		D_ASSERT(bound_expression);
 		if (bound_expression->HasSubquery()) {
 			throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
@@ -375,6 +382,7 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 			table_binding->SetColumnType(i.index, col.Type());
 		} else if (col.Type().id() == LogicalTypeId::UNBOUND) {
 			// Bind column type
+			col.SetType(named_column.Type());
 			BindLogicalType(col.TypeMutable());
 			table_binding->SetColumnType(i.index, col.Type());
 		}

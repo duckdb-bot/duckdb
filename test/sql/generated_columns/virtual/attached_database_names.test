@@ -1,0 +1,335 @@
+# name: test/sql/generated_columns/virtual/attached_database_names.test
+# description: A generated column finds the functions and types of its own database when another one is the default
+# group: [virtual]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.twice(x) AS x * 1000;
+
+statement ok
+ATTACH '{TEST_DIR}/attached_database_names.db' AS db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA db.s;
+
+statement ok
+CREATE MACRO db.s.twice(x) AS x * 2;
+
+statement ok
+CREATE MACRO db.main.plus_five(x) AS x + 5;
+
+statement ok
+CREATE TYPE db.s.mood AS ENUM ('20', '22', '24', '26');
+
+statement ok
+CREATE TYPE db.main.number AS BIGINT;
+
+statement ok
+CREATE TABLE db.s.t(
+	a INTEGER,
+	by_name AS (twice(a)),
+	by_schema AS (s.twice(a)),
+	by_database AS (db.s.twice(a)),
+	by_method AS (a.twice()),
+	by_default AS (plus_five(a)),
+	by_database_only db.number AS (db.plus_five(a)),
+	combined AS (twice(by_default) + a),
+	m mood AS (twice(a)::VARCHAR)
+);
+
+statement ok
+INSERT INTO db.s.t VALUES (10);
+
+query IIIIIIIII
+SELECT * FROM db.s.t;
+----
+10	20	20	20	20	15	15	40	20
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'db' AND table_name = 't';
+----
+CREATE TABLE s.t(a INTEGER, by_name INTEGER GENERATED ALWAYS AS(s.twice(a)), by_schema INTEGER GENERATED ALWAYS AS(s.twice(a)), by_database INTEGER GENERATED ALWAYS AS(s.twice(a)), by_method INTEGER GENERATED ALWAYS AS(s.twice(a)), by_default INTEGER GENERATED ALWAYS AS(main.plus_five(a)), by_database_only BIGINT GENERATED ALWAYS AS(main.plus_five(a)), combined INTEGER GENERATED ALWAYS AS((s.twice(by_default) + a)), m ENUM('20', '22', '24', '26') GENERATED ALWAYS AS(CAST(s.twice(a) AS VARCHAR)));
+
+statement ok
+CREATE UNIQUE INDEX t_by_name ON db.s.t(by_name);
+
+statement error
+INSERT INTO db.s.t VALUES (10);
+----
+violates unique constraint
+
+statement error
+INSERT INTO db.s.t VALUES (1);
+----
+Could not convert string '2' to ENUM
+
+statement ok
+UPDATE db.s.t SET a = 11;
+
+# the database gets another name
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/attached_database_names.db' AS renamed;
+
+query IIIIIIIII
+SELECT * FROM renamed.s.t;
+----
+11	22	22	22	22	16	16	43	22
+
+statement error
+INSERT INTO renamed.s.t VALUES (11);
+----
+violates unique constraint
+
+statement ok
+INSERT INTO renamed.s.t VALUES (12);
+
+statement ok
+DELETE FROM renamed.s.t WHERE by_name = 22;
+
+query II
+SELECT a, combined FROM renamed.s.t WHERE by_name = 24;
+----
+12	46
+
+# the log holds a change of the table
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+CREATE TABLE renamed.s.logged(a INTEGER, g AS (twice(a)));
+
+statement ok
+INSERT INTO renamed.s.logged VALUES (1);
+
+statement ok
+ALTER TABLE renamed.s.logged ADD COLUMN b INTEGER DEFAULT 3;
+
+statement ok
+CREATE UNIQUE INDEX logged_g ON renamed.s.logged(g);
+
+statement ok
+DETACH renamed;
+
+statement ok
+ATTACH '{TEST_DIR}/attached_database_names.db' AS replayed;
+
+query III
+SELECT * FROM replayed.s.logged;
+----
+1	2	3
+
+statement error
+INSERT INTO replayed.s.logged(a) VALUES (1);
+----
+violates unique constraint
+
+# a file with an older storage version keeps the names as written
+statement ok
+CREATE MACRO s.only_default(x) AS x + 7;
+
+statement ok
+ATTACH '{TEST_DIR}/attached_database_names_older.db' AS older (STORAGE_VERSION 'v1.2.0');
+
+statement ok
+CREATE SCHEMA older.s;
+
+statement ok
+CREATE MACRO older.s.twice(x) AS x * 2;
+
+statement ok
+CREATE TABLE older.s.t(a INTEGER, g AS (s.twice(a)), h AS (older.s.twice(a)), k AS (s.only_default(a)));
+
+statement ok
+INSERT INTO older.s.t VALUES (1);
+
+query IIII
+SELECT * FROM older.s.t;
+----
+1	1000	2	8
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'older';
+----
+CREATE TABLE s.t(a INTEGER, g INTEGER GENERATED ALWAYS AS(s.twice(a)), h INTEGER GENERATED ALWAYS AS(older.s.twice(a)), k INTEGER GENERATED ALWAYS AS(s.only_default(a)));
+
+# a table that is copied into an older file names its database
+statement ok
+ATTACH ':memory:' AS source;
+
+statement ok
+CREATE SCHEMA source.s;
+
+statement ok
+CREATE TYPE s.mood AS ENUM ('session');
+
+statement ok
+CREATE TYPE source.s.mood AS ENUM ('table');
+
+statement ok
+CREATE TABLE source.s.t(a VARCHAR, g AS (a::mood), h mood AS (a), k AS (a::source.s.mood));
+
+statement ok
+INSERT INTO source.s.t VALUES ('table');
+
+foreach version v1.2.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/attached_database_names_{version}.db' AS copied (STORAGE_VERSION '{version}');
+
+statement ok
+COPY FROM DATABASE source TO copied;
+
+statement ok
+DETACH copied;
+
+statement ok
+ATTACH '{TEST_DIR}/attached_database_names_{version}.db' AS copied;
+
+query IIII
+SELECT * FROM copied.s.t;
+----
+table	table	table	table
+
+statement ok
+INSERT INTO copied.s.t VALUES ('table');
+
+statement ok
+DETACH copied;
+
+endloop
+
+# a schema of the database has the name of another database
+statement ok
+ATTACH ':memory:' AS lib;
+
+statement ok
+CREATE TYPE lib.main.number AS INTEGER;
+
+statement ok
+CREATE MACRO lib.main.plus_seven(x) AS x + 7;
+
+statement ok
+CREATE SCHEMA source.lib;
+
+statement ok
+CREATE TABLE source.main.u(a INTEGER, g AS (a::lib.number), h lib.number AS (a), k AS (lib.plus_seven(a)));
+
+statement ok
+INSERT INTO source.main.u VALUES (1);
+
+query IIII
+SELECT * FROM source.main.u;
+----
+1	1	1	8
+
+# a macro can leave an argument out, where a name can mean two things or nothing
+statement ok
+CREATE SCHEMA lib;
+
+statement ok
+CREATE SCHEMA source;
+
+statement ok
+CREATE MACRO source.main.plus_nine(x) AS x + 9;
+
+statement ok
+CREATE MACRO first_argument(x, y) AS x;
+
+foreach name lib.plus_seven(a) source.plus_nine(a) a::lib.number
+
+statement error
+CREATE TABLE source.main.v(a INTEGER, g AS ({name}));
+----
+Ambiguous reference to catalog or schema
+
+statement ok
+CREATE OR REPLACE TABLE source.main.v(a INTEGER, g AS (first_argument(a, {name})));
+
+statement ok
+INSERT INTO source.main.v VALUES (1);
+
+query II
+SELECT * FROM source.main.v;
+----
+1	1
+
+statement ok
+DROP TABLE source.main.v;
+
+endloop
+
+# no extension is loaded for it
+statement ok
+SET autoinstall_known_extensions = false;
+
+statement ok
+SET autoload_known_extensions = true;
+
+statement ok
+CREATE TABLE source.main.v(a INTEGER, g AS (first_argument(a, a::inet)), h AS (first_argument(a, missing(a::missing))));
+
+statement ok
+INSERT INTO source.main.v VALUES (1);
+
+query III
+SELECT * FROM source.main.v;
+----
+1	1	1
+
+statement ok
+CREATE TYPE source.main.inet AS INTEGER;
+
+statement ok
+CREATE TABLE source.main.w(a INTEGER, g AS (first_argument(a, a::lib.main.inet)));
+
+statement ok
+INSERT INTO source.main.w VALUES (1);
+
+query II
+SELECT * FROM source.main.w;
+----
+1	1
+
+# another database comes first in the search path
+statement ok
+CREATE MACRO lib.main.plus_nine(x) AS x + 90;
+
+statement ok
+USE lib.main;
+
+statement ok
+CREATE TABLE source.s.w(a INTEGER, g AS (plus_nine(a)));
+
+statement ok
+INSERT INTO source.s.w VALUES (1);
+
+query II
+SELECT * FROM source.s.w;
+----
+1	91
+
+# only the search path of the table has a schema with the name of the database
+statement ok
+CREATE SCHEMA source.source;
+
+statement ok
+CREATE MACRO source.source.plus_nine(x) AS x + 900;
+
+statement ok
+CREATE TABLE source.source.w(a INTEGER, g AS (source.plus_nine(a)));
+
+statement ok
+INSERT INTO source.source.w VALUES (1);
+
+query II
+SELECT * FROM source.source.w;
+----
+1	10

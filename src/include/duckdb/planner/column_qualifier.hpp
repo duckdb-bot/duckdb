@@ -32,6 +32,9 @@ public:
 	//! Returns a qualified column reference from a column name
 	unique_ptr<ParsedExpression> QualifyColumnName(const ParsedExpression &expr, const Identifier &column_name,
 	                                               ErrorData &error);
+	//! Returns the table that the leading names of a column reference with column_names.size() > 1 qualify, and the
+	//! index of the name of its column
+	optional_ptr<Binding> FindQualifiedTable(const ColumnRefExpression &col_ref, idx_t &column_index, ErrorData &error);
 	//! Returns a qualified column reference from a column reference with column_names.size() > 2
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error);
 	//! Returns a qualified column reference from a column reference

@@ -1,0 +1,448 @@
+# name: test/sql/attach/attach_different_alias_stored_expressions.test
+# description: Tables and indexes find the functions, types and sequences of a database that is attached under another name
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS lib;
+
+statement ok
+CREATE MACRO lib.main.f(a) AS a + 5000;
+
+statement ok
+CREATE MACRO lib.main.nextval(a) AS length(a);
+
+foreach version v1.0.0 v1.2.0 v2.0.0 latest
+
+statement ok
+ATTACH '{TEST_DIR}/stored_names_{version}.db' AS first (STORAGE_VERSION '{version}');
+
+statement ok
+CREATE SCHEMA first.src;
+
+statement ok
+CREATE MACRO first.src.g(a) AS a + 3;
+
+statement ok
+CREATE MACRO first.main.g(a) AS a + 1000;
+
+statement ok
+CREATE MACRO first.main.f(a) AS a + 1;
+
+statement ok
+CREATE MACRO first.main.abs(a) AS greatest(a, -a);
+
+# these names with src and lib are a schema, another database and a column
+statement ok
+CREATE TABLE first.main.others (a INTEGER DEFAULT src.g(1), b INTEGER DEFAULT lib.main.f(1), c INTEGER DEFAULT CAST('7' AS first.INTEGER), d INTEGER DEFAULT first.main.g(1));
+
+statement ok
+CREATE TABLE first.main.calls (src INTEGER CHECK (src.abs() < 10), a INTEGER DEFAULT first.main.abs(-4));
+
+# a function of another database with the name src
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.main.k(a) AS a + 7000;
+
+statement ok
+CREATE TABLE first.main.foreign_names (a INTEGER DEFAULT src.main.k(1));
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH first;
+
+statement ok
+ATTACH '{TEST_DIR}/stored_names_{version}.db' AS src;
+
+statement ok
+CREATE SCHEMA src.s;
+
+statement ok
+CREATE MACRO src.main.h(a) AS a + 1000;
+
+statement ok
+CREATE MACRO src.s.h(a) AS a + 2;
+
+statement ok
+CREATE MACRO src.s.i(a) AS a + 3;
+
+statement ok
+CREATE TYPE src.main.mood AS ENUM ('sad', 'ok');
+
+statement ok
+CREATE SEQUENCE src.main.ids;
+
+statement ok
+CREATE SEQUENCE src.main."other.ids";
+
+statement ok
+CREATE TABLE src.main.checks (x INTEGER CHECK (src.main.f(x) > 0), y INTEGER CHECK (src.f(y) + list_sum([src.s.h(y)]) > 0));
+
+statement ok
+CREATE TABLE src.main.defaults (x INTEGER, a INTEGER DEFAULT src.main.f(1), b VARCHAR DEFAULT CAST('ok' AS src.main.mood), c INTEGER DEFAULT lib.main.nextval('src.main.ids'), id BIGINT DEFAULT nextval('src.main.ids'));
+
+# a name with only the database is looked up in the schema of the table first
+statement ok
+CREATE TABLE src.s.defaults (x INTEGER, a INTEGER DEFAULT src.h(1), b INTEGER DEFAULT src.i(1), c INTEGER DEFAULT src.f(1), id BIGINT DEFAULT currval('src.ids'), other_id BIGINT DEFAULT setval('src.main."other.ids"', 5));
+
+statement ok
+CREATE TABLE src.s.generated (x INTEGER, a AS (src.main.f(x) * 10), b AS ([src.s.h(x)]));
+
+statement ok
+CREATE TABLE src.main.keys (x INTEGER, m VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX function_key ON src.main.keys ((src.main.f(x)));
+
+statement ok
+CREATE INDEX type_key ON src.main.keys ((struct_extract(CAST({'m': m} AS STRUCT(m src.mood)), 'm')));
+
+# the first part of this name is the table
+statement ok
+CREATE TABLE src.main.src (status VARCHAR CHECK (src.status.upper() = 'OK'));
+
+# a column without fields has the name of the database
+statement ok
+CREATE TABLE src.main.named (src INTEGER CHECK (src.main.f(src) > 0));
+
+statement ok
+INSERT INTO src.main.keys VALUES (1, 'ok');
+
+statement ok
+DETACH src;
+
+# the second name is used after a checkpoint under the first one
+foreach name other third
+
+statement ok
+ATTACH '{TEST_DIR}/stored_names_{version}.db' AS {name};
+
+statement ok
+INSERT INTO {name}.main.others DEFAULT VALUES;
+
+query IIII
+SELECT DISTINCT * FROM {name}.main.others;
+----
+4	5001	7	1001
+
+statement ok
+INSERT INTO {name}.main.calls (src) VALUES (-5);
+
+query II
+SELECT DISTINCT * FROM {name}.main.calls;
+----
+-5	4
+
+# another database with the old name has entries of the same names
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE SCHEMA src.s;
+
+statement ok
+CREATE MACRO src.main.f(a) AS 100;
+
+statement ok
+CREATE MACRO src.s.h(a) AS 200;
+
+statement ok
+CREATE TYPE src.main.mood AS ENUM ('bad');
+
+statement ok
+CREATE SEQUENCE src.main.ids START 500;
+
+statement ok
+CREATE MACRO src.main.k(a) AS a + 7000;
+
+statement ok
+INSERT INTO {name}.main.foreign_names DEFAULT VALUES;
+
+query I
+SELECT DISTINCT a FROM {name}.main.foreign_names;
+----
+7001
+
+statement ok
+INSERT INTO {name}.main.checks VALUES (0, 0);
+
+statement error
+INSERT INTO {name}.main.checks VALUES (-50, 0);
+----
+CHECK constraint failed on table "checks"
+
+statement error
+INSERT INTO {name}.main.checks VALUES (0, -50);
+----
+CHECK constraint failed on table "checks"
+
+statement ok
+INSERT INTO {name}.main.defaults (x) VALUES (1);
+
+query IIII
+SELECT DISTINCT a, b, c, id < 500 FROM {name}.main.defaults;
+----
+2	ok	12	true
+
+statement ok
+INSERT INTO {name}.s.defaults (x) VALUES (1);
+
+query IIIII
+SELECT DISTINCT a, b, c, id < 500, other_id FROM {name}.s.defaults;
+----
+3	4	2	true	5
+
+statement ok
+INSERT INTO {name}.s.generated VALUES (1);
+
+query II
+SELECT DISTINCT a, b FROM {name}.s.generated;
+----
+20	[3]
+
+statement error
+INSERT INTO {name}.main.keys VALUES (1, 'sad');
+----
+violates unique constraint
+
+statement error
+INSERT INTO {name}.main.keys VALUES (50, 'bad');
+----
+Could not convert string 'bad' to ENUM('sad', 'ok')
+
+statement ok
+INSERT INTO {name}.main.keys SELECT max(x) + 1, 'ok' FROM {name}.main.keys;
+
+statement ok
+INSERT INTO {name}.main.src VALUES ('ok');
+
+statement error
+INSERT INTO {name}.main.named VALUES (-50);
+----
+CHECK constraint failed on table "named"
+
+statement ok
+DETACH src;
+
+query I
+SELECT contains(sql, 'src.') FROM duckdb_tables() WHERE database_name = '{name}' AND table_name IN ('checks', 'generated') UNION ALL SELECT contains(sql, 'src.') FROM duckdb_indexes() WHERE database_name = '{name}' AND table_name = 'keys';
+----
+false
+false
+false
+false
+
+statement ok
+DETACH {name};
+
+endloop
+
+# the file keeps the names
+query I
+SELECT contains(hex(content), hex('third.main.ids')) FROM read_blob('{TEST_DIR}/stored_names_{version}.db');
+----
+false
+
+statement ok
+ATTACH '{TEST_DIR}/stored_names_{version}.db' AS src;
+
+statement ok
+INSERT INTO src.main.checks VALUES (0, 0);
+
+statement ok
+INSERT INTO src.main.defaults (x) VALUES (2);
+
+query IIII
+SELECT DISTINCT a, b, c, id < 500 FROM src.main.defaults;
+----
+2	ok	12	true
+
+statement ok
+INSERT INTO src.main.keys SELECT max(x) + 1, 'ok' FROM src.main.keys;
+
+statement ok
+DETACH src;
+
+endloop
+
+# a macro of the database can have the name of a sequence function
+statement ok
+ATTACH '{TEST_DIR}/stored_sequence_macro.db' AS first;
+
+statement ok
+CREATE SEQUENCE first.main.ids;
+
+statement ok
+CREATE SCHEMA first.s;
+
+statement ok
+CREATE MACRO first.s.nextval(a) AS length(a);
+
+statement ok
+USE first.s;
+
+statement ok
+CREATE TABLE first.main.t (x INTEGER, y INTEGER DEFAULT nextval('first.main.ids'));
+
+statement ok
+USE lib;
+
+statement ok
+DETACH first;
+
+statement ok
+ATTACH '{TEST_DIR}/stored_sequence_macro.db' AS renamed;
+
+statement ok
+USE renamed.s;
+
+statement ok
+INSERT INTO renamed.main.t (x) VALUES (1);
+
+query I
+SELECT y FROM renamed.main.t;
+----
+14
+
+statement ok
+USE lib;
+
+# the other name is also a table, a column with fields and a schema
+statement ok
+ATTACH '{TEST_DIR}/stored_names_data.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA src.data;
+
+statement ok
+CREATE MACRO src.main.f(a) AS a + 1;
+
+statement ok
+CREATE MACRO src.data.f(a) AS a + 1000;
+
+statement ok
+CREATE SEQUENCE src.main.ids;
+
+statement ok
+CREATE SEQUENCE src.data.ids START 500;
+
+foreach table data altered
+
+statement ok
+CREATE TABLE src.main.{table} (data STRUCT(main INTEGER), x INTEGER CHECK (src.main.f(x) > 0), a INTEGER DEFAULT src.f(1), id BIGINT DEFAULT nextval('src.ids'), y AS (src.main.f(x)));
+
+endloop
+
+statement ok
+CREATE UNIQUE INDEX data_key ON src.main.data ((src.main.f(x)));
+
+statement ok
+DETACH src;
+
+foreach name data src data src
+
+statement ok
+ATTACH '{TEST_DIR}/stored_names_data.db' AS {name};
+
+# an altered table is written with the present name
+statement ok
+COMMENT ON TABLE {name}.main.altered IS '{name}';
+
+foreach table data altered
+
+statement ok
+INSERT INTO {name}.main.{table} (x) SELECT coalesce(max(x), 0) + 1 FROM {name}.main.{table};
+
+query III
+SELECT DISTINCT a, id < 500, y - x FROM {name}.main.{table};
+----
+2	true	1
+
+endloop
+
+statement error
+INSERT INTO {name}.main.data (x) VALUES (1);
+----
+violates unique constraint
+
+statement ok
+DETACH {name};
+
+endloop
+
+# a method of a field or a row keeps its meaning when the database gets the name of the column and the table in between
+statement ok
+ATTACH '{TEST_DIR}/stored_methods.db' AS first (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA first.s;
+
+statement ok
+CREATE MACRO first.s.abs(a := 0) AS greatest(a, -a);
+
+statement ok
+CREATE TABLE first.main.fields (src STRUCT(s INTEGER) CHECK (src.s.abs() < 10));
+
+statement ok
+CREATE UNIQUE INDEX field_key ON first.main.fields ((src.s.abs()));
+
+statement ok
+CREATE MACRO first.main.size_of(a := 0) AS length(a::VARCHAR);
+
+statement ok
+CREATE TABLE first.main.src (x VARCHAR);
+
+statement ok
+USE first.main;
+
+statement ok
+CREATE UNIQUE INDEX row_key ON first.main.src ((src.size_of()));
+
+statement ok
+USE lib;
+
+statement ok
+DETACH first;
+
+statement ok
+ATTACH '{TEST_DIR}/stored_methods.db' AS src;
+
+statement ok
+CREATE TABLE src.main.other (x INTEGER);
+
+# this index is written with the present name
+statement ok
+COMMENT ON INDEX src.main.row_key IS 'size';
+
+statement ok
+DETACH src;
+
+statement ok
+ATTACH '{TEST_DIR}/stored_methods.db' AS methods;
+
+statement error
+INSERT INTO methods.main.fields VALUES ({'s': 100});
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO methods.main.fields VALUES ({'s': 1}), ({'s': 2});
+
+statement error
+INSERT INTO methods.main.fields VALUES ({'s': -2});
+----
+violates unique constraint
+
+statement ok
+USE methods.main;
+
+statement ok
+INSERT INTO methods.main.src VALUES ('a'), ('bb');
+
+statement error
+INSERT INTO methods.main.src VALUES ('c');
+----
+violates unique constraint

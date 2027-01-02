@@ -1,0 +1,172 @@
+# name: test/sql/storage/wal/wal_replay_stored_expressions_different_alias.test
+# description: Replaying a WAL under another name finds the functions and types that expressions name with the old one
+# group: [wal]
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH ':memory:' AS own_db;
+
+statement ok
+ATTACH '{TEST_DIR}/wal_stored_names.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE MACRO src.main.f(a) AS a + 1;
+
+statement ok
+CREATE TYPE src.main.mood AS ENUM ('sad', 'ok');
+
+statement ok
+CREATE TABLE src.main.t (x INTEGER CHECK (src.main.f(x) > 0), y AS (src.main.f(x)), m VARCHAR DEFAULT CAST('ok' AS src.main.mood));
+
+statement ok
+CREATE UNIQUE INDEX i ON src.main.t ((src.main.f(x)));
+
+statement ok
+INSERT INTO src.main.t (x) VALUES (1);
+
+statement ok
+CREATE TABLE src.main.altered (x INTEGER, m VARCHAR);
+
+statement ok
+INSERT INTO src.main.altered VALUES (1, 'ok');
+
+statement ok
+ALTER TABLE src.main.altered ALTER x TYPE BIGINT USING list_transform([x], lambda e: src.main.f(e))[1];
+
+# the lambda parameter has the name of the database
+statement ok
+USE src.main;
+
+statement ok
+ALTER TABLE src.main.altered ALTER x TYPE INTEGER USING list_transform([x], lambda src: src.f())[1];
+
+statement ok
+USE own_db;
+
+statement ok
+ALTER TABLE src.main.altered ALTER m TYPE INTEGER USING enum_code(CAST(m AS src.mood));
+
+statement ok
+ALTER TABLE src.main.altered ALTER x SET DEFAULT src.f(5);
+
+statement ok
+ALTER TABLE src.main.altered ADD COLUMN y INTEGER DEFAULT src.main.f(6);
+
+statement ok
+ALTER TABLE src.main.altered ADD COLUMN z VARCHAR DEFAULT CAST('ok' AS src.main.mood);
+
+# a schema with the name of the database does not have the type
+statement ok
+CREATE SCHEMA src.src;
+
+statement ok
+ALTER TABLE src.main.altered ADD COLUMN k INTEGER DEFAULT CAST('7' AS src.INTEGER);
+
+statement ok
+CREATE TABLE src.main.fields AS SELECT {'a': 1} AS s;
+
+statement ok
+ALTER TABLE src.main.fields ADD COLUMN s.b INTEGER DEFAULT src.main.f(7);
+
+statement ok
+DETACH src;
+
+# another database with the old name has functions and a type of the same names
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE MACRO src.main.f(a) AS 100;
+
+statement ok
+CREATE TYPE src.main.mood AS ENUM ('bad', 'worse');
+
+statement ok
+ATTACH '{TEST_DIR}/wal_stored_names.db' AS replayed;
+
+query IIIII
+SELECT * FROM replayed.main.altered;
+----
+3	1	7	ok	7
+
+query I
+SELECT contains(column_default, 'replayed') FROM duckdb_columns() WHERE database_name = 'replayed' AND column_name = 'k';
+----
+true
+
+query I
+SELECT * FROM replayed.main.fields;
+----
+{'a': 1, 'b': 8}
+
+statement ok
+INSERT INTO replayed.main.altered (m) VALUES (NULL);
+
+query IIIII
+SELECT * FROM replayed.main.altered WHERE m IS NULL;
+----
+6	NULL	7	ok	7
+
+statement ok
+CHECKPOINT replayed;
+
+statement ok
+DETACH replayed;
+
+statement ok
+ATTACH '{TEST_DIR}/wal_stored_names.db' AS checkpointed;
+
+statement ok
+INSERT INTO checkpointed.main.t (x) VALUES (2);
+
+query III
+SELECT * FROM checkpointed.main.t ORDER BY x;
+----
+1	2	ok
+2	3	ok
+
+statement error
+INSERT INTO checkpointed.main.t (x) VALUES (1);
+----
+violates unique constraint
+
+statement error
+INSERT INTO checkpointed.main.t (x) VALUES (-50);
+----
+CHECK constraint failed on table "t"
+
+# the replayed changes let the checkpoint write this table before the macro
+statement ok
+INSERT INTO checkpointed.main.altered (m) VALUES (5);
+
+query IIIII
+SELECT * FROM checkpointed.main.altered WHERE m = 5;
+----
+6	5	7	ok	7
+
+statement ok
+DETACH checkpointed;
+
+statement ok
+DETACH src;
+
+# the names that the log had
+statement ok
+ATTACH '{TEST_DIR}/wal_stored_names.db' AS src;
+
+foreach table t altered
+
+statement ok
+INSERT INTO src.main.{table} (x) VALUES (30);
+
+endloop
+
+query II
+SELECT t.y, altered.y FROM src.main.t, src.main.altered WHERE t.x = 30 AND altered.x = 30;
+----
+31	7

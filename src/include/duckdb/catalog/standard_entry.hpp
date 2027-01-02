@@ -10,6 +10,7 @@
 
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
 
 namespace duckdb {
 class SchemaCatalogEntry;
@@ -27,6 +28,8 @@ public:
 	SchemaCatalogEntry &schema;
 	//! The dependencies of the entry, can be empty
 	LogicalDependencyList dependencies;
+	//! What the file has for the entry, set when the database has another name there
+	unique_ptr<CreateInfo> stored_info;
 
 public:
 	SchemaCatalogEntry &ParentSchema() override {
@@ -34,6 +37,10 @@ public:
 	}
 	const SchemaCatalogEntry &ParentSchema() const override {
 		return schema;
+	}
+	//! Returns the info to write to the file
+	unique_ptr<CreateInfo> GetStoredInfo() const {
+		return stored_info ? stored_info->Copy() : GetInfo();
 	}
 };
 

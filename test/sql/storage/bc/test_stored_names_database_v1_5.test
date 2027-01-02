@@ -1,0 +1,62 @@
+# name: test/sql/storage/bc/test_stored_names_database_v1_5.test
+# description: Test a file of v1.5 whose tables and indexes name the database, which is attached under another name
+# group: [bc]
+
+# data/storage/stored_names_database_v1_5.db.gz was written by DuckDB v1.5.6, once as first and twice as src.
+# It holds the tables in front of the macros, and its index entries do not have the name of the database.
+require vector_size 2048
+
+unzip data/storage/stored_names_database_v1_5.db.gz {TEST_DIR}/stored_names_database_v1_5.db
+
+foreach name other third src
+
+statement ok
+ATTACH '{TEST_DIR}/stored_names_database_v1_5.db' AS {name};
+
+statement ok
+INSERT INTO {name}.main.t (x) SELECT max(x) + 1 FROM {name}.main.t;
+
+query IIII
+SELECT DISTINCT a, b - x, m, id > 0 FROM {name}.main.t;
+----
+2	1	ok	true
+
+statement error
+INSERT INTO {name}.main.t (x) VALUES (1);
+----
+violates unique constraint
+
+statement error
+INSERT INTO {name}.main.t (x, m) VALUES (50, 'bad');
+----
+Could not convert string 'bad' to ENUM('sad', 'ok')
+
+statement error
+INSERT INTO {name}.main.t (x) VALUES (-50);
+----
+CHECK constraint failed on table "t"
+
+statement ok
+DETACH {name};
+
+endloop
+
+# the name src is a schema and a column here
+statement ok
+ATTACH '{TEST_DIR}/stored_names_database_v1_5.db' AS other;
+
+statement ok
+INSERT INTO other.main.others (x) VALUES (1);
+
+query II
+SELECT * FROM other.main.others;
+----
+1	4
+
+statement ok
+INSERT INTO other.main.calls (src) VALUES (-5);
+
+query II
+SELECT * FROM other.main.calls;
+----
+-5	5

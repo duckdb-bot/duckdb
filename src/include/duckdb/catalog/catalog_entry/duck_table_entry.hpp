@@ -50,6 +50,9 @@ public:
 
 	void SetAsRoot() override;
 
+	//! Swaps the columns and constraints with the ones of the info
+	void SwapDefinition(CreateTableInfo &info);
+
 	void CommitAlter(const Identifier &column_name, CommitDropState &drop_state);
 	void CommitDrop(CommitDropState &drop_state);
 

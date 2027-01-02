@@ -10,6 +10,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/catalog/database_name_updater.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
@@ -424,6 +425,7 @@ void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataRe
 	deserializer.ReadList(100, "catalog_entries", [&](Deserializer::List &list, idx_t i) {
 		return list.ReadObject([&](Deserializer &obj) { ReadEntry(transaction, obj); });
 	});
+	UpdateDatabaseName(transaction);
 	deserializer.End();
 	deserializer.Unset<Catalog>();
 }
@@ -679,13 +681,13 @@ void CheckpointWriter::WriteIndex(IndexCatalogEntry &index_catalog_entry, Serial
 	// Here, we serialize the index catalog entry
 
 	// we need to keep the tag "index", even though it is slightly misleading
-	serializer.WriteProperty(100, "index", &index_catalog_entry);
+	auto info = index_catalog_entry.GetStoredInfo();
+	serializer.WriteProperty(100, "index", info.get());
 }
 
 void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &deserializer) {
 	// we need to keep the tag "index", even though it is slightly misleading.
 	auto create_info = ReadCreateInfo(deserializer, CatalogType::INDEX_ENTRY, "index");
-	auto &info = create_info->Cast<CreateIndexInfo>();
 
 	// also, we have to read the root_block_pointer, which will not be valid for newer storage versions.
 	// This leads to different code paths in this function.
@@ -693,6 +695,7 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	    deserializer.ReadPropertyWithExplicitDefault<BlockPointer>(101, "root_block_pointer", BlockPointer());
 
 	// create the index in the catalog
+	auto &info = create_info->Cast<CreateIndexInfo>();
 
 	// look for the table in the catalog
 	auto &schema = catalog.GetEntrySchema(transaction, create_info->GetQualifiedName());
@@ -712,6 +715,13 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 
 	// now we can look for the index in the catalog and assign the table info
 	auto &index = schema.CreateIndex(transaction, info, table)->Cast<DuckIndexEntry>();
+	auto index_database = info.GetQualifiedName().Catalog();
+	if (index_database.empty()) {
+		index_database = stored_database;
+	}
+	if (DatabaseNameUpdater::IsRenamed(catalog, index_database)) {
+		renamed_indexes.push_back({index, info, std::move(index_database)});
+	}
 	auto &data_table = table.GetStorage();
 	auto &table_info = data_table.GetDataTableInfo();
 
@@ -732,6 +742,17 @@ void CheckpointReader::ReadIndex(CatalogTransaction transaction, Deserializer &d
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_storage_info),
 	                                             TableIOManager::Get(data_table), data_table.db);
 	table_info->GetIndexes().AddIndex(std::move(unbound_index), index.oid, ConstraintCheckMode::DEFAULT);
+}
+
+void CheckpointReader::UpdateDatabaseName(CatalogTransaction transaction) {
+	DatabaseNameUpdater updater(catalog, transaction);
+	for (auto &table : renamed_tables) {
+		auto entry = table.schema.get().GetEntry(transaction, CatalogType::TABLE_ENTRY, table.name);
+		updater.Update(entry->Cast<DuckTableEntry>(), table.stored_database);
+	}
+	for (auto &index : renamed_indexes) {
+		updater.Update(index.entry, index.info, index.stored_database);
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -775,7 +796,8 @@ void CheckpointReader::ReadTableMacro(CatalogTransaction transaction, Deserializ
 //===--------------------------------------------------------------------===//
 void SingleFileCheckpointWriter::WriteTable(TableCatalogEntry &table, Serializer &serializer) {
 	// Write the table metadata
-	serializer.WriteProperty(100, "table", &table);
+	auto info = table.GetStoredInfo();
+	serializer.WriteProperty(100, "table", info.get());
 
 	// Write the table data
 	auto writer = GetTableDataWriter(table);
@@ -804,6 +826,10 @@ void CheckpointReader::ReadTable(CatalogTransaction transaction, Deserializer &d
 	auto &path = info->GetQualifiedName().Path();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 	auto &schema = *catalog.GetSchema(transaction, schema_path, OnEntryNotFound::THROW_EXCEPTION);
+	stored_database = path[0];
+	if (DatabaseNameUpdater::IsRenamed(catalog, stored_database)) {
+		renamed_tables.push_back({schema, path.back(), stored_database});
+	}
 	auto bound_info = Binder::BindCreateTableCheckpoint(std::move(info), schema);
 
 	// now read the actual table data and place it into the CreateTableInfo

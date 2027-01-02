@@ -423,21 +423,13 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
-                                                                                    ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
-	// two or more dots (i.e. "part1.part2.part3.part4...")
-	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
-	// -> catalog.schema1.schema2...table.column.field...
-	// -> schema1.schema2...table.column.field...
-	// -> catalog.table.column.field...
-	// -> table.column.field...
-	// -> column.field...
-
+optional_ptr<Binding> ColumnQualifier::FindQualifiedTable(const ColumnRefExpression &col_ref, idx_t &column_index,
+                                                          ErrorData &error) {
 	// we always prefer the most top-level view - i.e. we resolve the table as far to the right as possible (so the
 	// leading components are treated as catalog/schema rather than column/struct fields), and within a given table
 	// position we prefer treating the leading component as a catalog over a schema
 	auto &names = col_ref.ColumnNames();
+	D_ASSERT(names.size() >= 2);
 	// we could not find the column - remember the most specific error to return. In order of preference:
 	//  2. the table qualification matched a binding, but it has no such column
 	//  1. the table name matches a binding, but the catalog/schema qualification does not
@@ -454,8 +446,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 				ErrorData attempt_error;
 				auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 				if (binding) {
-					struct_extract_start = table_index + 2;
-					return binder.bind_context.CreateColumnReference(*binding, column_name);
+					column_index = table_index + 1;
+					return binding;
 				}
 				idx_t priority = 0;
 				if (TableBindingExists(alias)) {
@@ -475,6 +467,29 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 		if (table_index == 0) {
 			break;
 		}
+	}
+	// no table has the column, so the most specific error is returned
+	error = std::move(best_error);
+	return nullptr;
+}
+
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
+                                                                                    ErrorData &error,
+                                                                                    idx_t &struct_extract_start) {
+	// two or more dots (i.e. "part1.part2.part3.part4...")
+	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
+	// -> catalog.schema1.schema2...table.column.field...
+	// -> schema1.schema2...table.column.field...
+	// -> catalog.table.column.field...
+	// -> table.column.field...
+	// -> column.field...
+	auto &names = col_ref.ColumnNames();
+	ErrorData best_error;
+	idx_t column_index = 0;
+	auto binding = FindQualifiedTable(col_ref, column_index, best_error);
+	if (binding) {
+		struct_extract_start = column_index + 1;
+		return binder.bind_context.CreateColumnReference(*binding, names[column_index]);
 	}
 	// part1 could be a column
 	ErrorData unused_error;

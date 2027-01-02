@@ -808,19 +808,103 @@ BindResult MatchRecognizeDefineBinder::BindNavigated(unique_ptr<ParsedExpression
 }
 
 //===--------------------------------------------------------------------===//
+// The input as a subquery names it
+//===--------------------------------------------------------------------===//
+string MatchRecognizeSubqueryNames::Key(const vector<Identifier> &names) {
+	// length prefixed, so a dot inside a quoted identifier cannot read as a component boundary
+	string key;
+	for (auto &name : names) {
+		const auto &identifier = name.GetIdentifierName();
+		key += to_string(identifier.size());
+		key += ":";
+		key += identifier;
+	}
+	return key;
+}
+
+bool MatchRecognizeSubqueryNames::Claims(const ColumnRefExpression &colref) const {
+	if (!colref.HasQueryLocation()) {
+		// only a reference with a place in the text is answered for, the ones of a star or of a qualifier have none
+		return false;
+	}
+	const auto key = Key(colref.ColumnNames());
+	return columns.count(key) || errors.count(key);
+}
+
+unique_ptr<ParsedExpression> MatchRecognizeSubqueryNames::Resolve(const ColumnRefExpression &colref,
+                                                                  const BindingAlias &table) const {
+	if (!colref.HasQueryLocation()) {
+		// the qualifier of the clause hands its own form of a name to the binder without a claim
+		return nullptr;
+	}
+	auto &names = colref.ColumnNames();
+	const auto key = Key(names);
+	auto column = columns.find(key);
+	if (column != columns.end()) {
+		// the column is named with the table that passes it on, so that nothing else of its name is read
+		auto passed = make_uniq<ColumnRefExpression>(Identifier(column->second.name), table);
+		passed->ColumnNamesMutable().reserve(passed->ColumnNames().size() + column->second.fields);
+		for (idx_t i = names.size() - column->second.fields; i < names.size(); i++) {
+			passed->ColumnNamesMutable().push_back(names[i]);
+		}
+		return std::move(passed);
+	}
+	auto error = errors.find(key);
+	if (error != errors.end()) {
+		throw BinderException(colref, "%s", error->second);
+	}
+	return nullptr;
+}
+
+MatchRecognizeStepBinder::MatchRecognizeStepBinder(Binder &binder, ClientContext &context, BoundSelectNode &node,
+                                                   const MatchRecognizeSubqueryNames &subquery_names_p)
+    : SelectBinder(binder, context, node), subquery_names(subquery_names_p) {
+}
+
+BindResult MatchRecognizeStepBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
+	if (depth > 0 && expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
+		auto &passing_table = binder.bind_context.GetBindingsList()[0]->GetBindingAlias();
+		auto passed = subquery_names.Resolve(expr.Cast<ColumnRefExpression>(), passing_table);
+		if (passed) {
+			return SelectBinder::BindExpression(*passed, depth, root_expression);
+		}
+	}
+	return SelectBinder::BindExpression(expr, depth, root_expression);
+}
+
+bool MatchRecognizeStepBinder::ClaimsAlias(const ColumnRefExpression &colref) {
+	return subquery_names.Claims(colref) || SelectBinder::ClaimsAlias(colref);
+}
+
+//===--------------------------------------------------------------------===//
 // MEASURES
 //===--------------------------------------------------------------------===//
 MatchRecognizeMeasureBinder::MatchRecognizeMeasureBinder(Binder &binder, ClientContext &context, BoundSelectNode &node,
                                                          string state_p, const MatchRecognizeConfig &config_p,
                                                          const case_insensitive_map_t<vector<string>> &symbols_p,
                                                          const case_insensitive_map_t<string> &universal_p,
+                                                         const MatchRecognizeSubqueryNames &subquery_names_p,
                                                          bool all_rows)
     : SelectBinder(binder, context, node), state(std::move(state_p)), config(config_p), symbols(symbols_p),
-      universal(universal_p), one_row(!all_rows), running(all_rows) {
+      universal(universal_p), subquery_names(subquery_names_p), one_row(!all_rows), running(all_rows) {
+}
+
+bool MatchRecognizeMeasureBinder::ClaimsAlias(const ColumnRefExpression &colref) {
+	return subquery_names.Claims(colref) || SelectBinder::ClaimsAlias(colref);
 }
 
 BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &expr, idx_t depth,
                                                        bool root_expression) {
+	if (depth > 0 && expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
+		// a subquery names a table of the input, whose column the subquery over the input passes on
+		auto &passing_table = binder.bind_context.GetBindingsList()[0]->GetBindingAlias();
+		auto passed = subquery_names.Resolve(expr.Cast<ColumnRefExpression>(), passing_table);
+		if (passed) {
+			// the column is masked for an empty match like one that is named plainly
+			return scoped ? SelectBinder::BindExpression(*passed, depth, root_expression)
+			              : BindGenerated(*OnlyWhenMatched(state, std::move(passed)), depth, root_expression);
+		}
+	}
 	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
 		auto function_name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
@@ -887,7 +971,7 @@ BindResult MatchRecognizeMeasureBinder::BindExpression(const ParsedExpression &e
 			    running);
 			return BindGenerated(*scoped_value, depth, root_expression);
 		}
-		if (ClaimsAlias(colref)) {
+		if (SelectBinder::ClaimsAlias(colref)) {
 			// A measure may name an earlier measure, but a column of the input takes precedence, and
 			// which of the two this is only shows once it is bound. Binding a column ref twice is free.
 			auto bound = SelectBinder::BindExpression(expr, depth, root_expression);
